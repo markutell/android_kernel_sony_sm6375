@@ -243,7 +243,7 @@ jobs:
           export ARCH=arm64
           export LLVM=1
           export PATH="$GITHUB_WORKSPACE/clang-src/clang-r416183b/bin:$PATH"
-          make -j"$(nproc)" O=out Image dtbs
+          make -k -j"$(nproc)" O=out Image dtbs
           test -s out/arch/arm64/boot/Image
           cp out/arch/arm64/boot/Image "$GITHUB_WORKSPACE/Image"
 

@@ -4903,8 +4903,8 @@ static int do_renameat2(int olddfd, const char __user *oldname, int newdfd,
 	int error;
 
 #ifdef CONFIG_KSU_SUSFS_UNICODE_FILTER
-	if (susfs_check_unicode_bypass(from->uptr) ||
-	    susfs_check_unicode_bypass(to->uptr)) {
+	if (susfs_check_unicode_bypass(oldname) ||
+	    susfs_check_unicode_bypass(newname)) {
 		return -ENOENT;
 	}
 #endif
