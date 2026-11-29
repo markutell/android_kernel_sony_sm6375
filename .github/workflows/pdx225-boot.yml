@@ -5,7 +5,11 @@ on:
   workflow_dispatch:
     inputs:
       with_ksu:
-        description: "SukiSU Ultra + SUSFS. false = baseline tanpa root (jalankan false DULU buat diagnosis)"
+        description: "Pasang KernelSU dari fork di bawah. false = build tanpa root"
+        type: boolean
+        default: false
+      with_susfs:
+        description: "Tambahkan SUSFS (butuh fork yang cocok; KernelSU-Next legacy belum didukung)"
         type: boolean
         default: false
       susfs_branch:
@@ -13,13 +17,13 @@ on:
         type: string
         default: "kernel-5.4"
       ksu_fork:
-        description: "Fork KernelSU (allowlist): ReSukiSU/ReSukiSU atau SukiSU-Ultra/SukiSU-Ultra"
+        description: "Fork KernelSU (allowlist): KernelSU-Next/KernelSU-Next, ReSukiSU/ReSukiSU, SukiSU-Ultra/SukiSU-Ultra"
         type: string
-        default: "ReSukiSU/ReSukiSU"
+        default: "KernelSU-Next/KernelSU-Next"
       ksu_setup_arg:
-        description: "Argumen setup.sh (kosong untuk ReSukiSU, 'builtin' untuk SukiSU-Ultra)"
+        description: "Ref setup.sh (juga dipakai sebagai ref URL script). KernelSU-Next: legacy atau tag mis. v3.4.0-legacy; SukiSU-Ultra: builtin; ReSukiSU: kosong"
         type: string
-        default: ""
+        default: "legacy"
       ksu_commit:
         description: "Pin commit fork KSU (kosong = ujung branch default)"
         type: string
@@ -73,13 +77,23 @@ jobs:
           KSU_FORK: ${{ inputs.ksu_fork }}
           KSU_SETUP_ARG: ${{ inputs.ksu_setup_arg }}
           KSU_COMMIT: ${{ inputs.ksu_commit }}
+          WITH_SUSFS: ${{ inputs.with_susfs }}
         run: |
           set -euxo pipefail
+          if [ "$WITH_SUSFS" = "true" ]; then
+            # Jalur SUSFS: ReSukiSU branch susfs-ksud, dipin ke commit yang sepasang dengan patch 70_
+            KSU_FORK="ReSukiSU/ReSukiSU"
+            KSU_SETUP_ARG="susfs-ksud"
+            KSU_COMMIT="${KSU_COMMIT:-47167aa7}"
+            REF="main"
+          else
+            REF="${KSU_SETUP_ARG:-main}"
+          fi
           case "$KSU_FORK" in
-            ReSukiSU/ReSukiSU|SukiSU-Ultra/SukiSU-Ultra) ;;
+            KernelSU-Next/KernelSU-Next|ReSukiSU/ReSukiSU|SukiSU-Ultra/SukiSU-Ultra) ;;
             *) echo "::error::Fork tidak ada di allowlist: $KSU_FORK"; exit 1 ;;
           esac
-          curl -fLSs "https://raw.githubusercontent.com/${KSU_FORK}/main/kernel/setup.sh" -o /tmp/ksu-setup.sh
+          curl -fLSs "https://raw.githubusercontent.com/${KSU_FORK}/${REF}/kernel/setup.sh" -o /tmp/ksu-setup.sh
           if [ -n "$KSU_SETUP_ARG" ]; then
             bash /tmp/ksu-setup.sh "$KSU_SETUP_ARG"
           else
@@ -95,68 +109,26 @@ jobs:
           echo "KSU_SHA=$(git -C "$KSU_DIR" rev-parse HEAD)" >> "$GITHUB_ENV"
           echo "KSU: $KSU_FORK @ $(git -C "$KSU_DIR" rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
 
-      # ---------------- SUSFS: gagal keras kalau ada hunk ditolak ----------------
-      - name: Patch SUSFS
-        if: ${{ inputs.with_ksu }}
+      # ---------------- SUSFS: sisi kernel sudah di-commit; patch sisi KSU diambil dari repo ----------------
+      - name: SUSFS (cek sisi kernel + patch keamanan KSU)
+        if: ${{ inputs.with_ksu && inputs.with_susfs }}
         working-directory: kernel/sony/sm6375
-        env:
-          SUSFS_BRANCH: ${{ inputs.susfs_branch }}
         run: |
           set -euo pipefail
-          REPO="https://gitlab.com/simonpunk/susfs4ksu.git"
-          if ! git ls-remote --exit-code --heads "$REPO" "$SUSFS_BRANCH" >/dev/null; then
-            echo "::error::Branch '$SUSFS_BRANCH' tidak ada. Branch yang tersedia:"
-            git ls-remote --heads "$REPO" | sed 's#.*refs/heads/##'
-            exit 1
-          fi
-          git clone --depth=1 -b "$SUSFS_BRANCH" "$REPO" /tmp/susfs
-          echo "SUSFS_SHA=$(git -C /tmp/susfs rev-parse HEAD)" >> "$GITHUB_ENV"
-
-          # Sisi KernelSU: hanya dipasang kalau cocok (SukiSU bisa saja sudah built-in).
-          KSU_DIR="$(dirname "$(readlink -f drivers/kernelsu)")"
-          KP=/tmp/susfs/kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch
-          if [ -f "$KP" ]; then
-            if (cd "$KSU_DIR" && patch -p1 --dry-run < "$KP" >/dev/null 2>&1); then
-              (cd "$KSU_DIR" && patch -p1 < "$KP")
-            else
-              echo "::notice::10_enable_susfs_for_ksu.patch tidak cocok dengan SukiSU ini (kemungkinan sudah built-in), dilewati. Audit CONFIG_KSU_SUSFS di step konfigurasi yang memastikan."
-            fi
-          fi
-
-          # Sisi kernel
-          cp -v /tmp/susfs/kernel_patches/fs/* fs/
-          cp -v /tmp/susfs/kernel_patches/include/linux/* include/linux/
-          shopt -s nullglob
-          patches=(/tmp/susfs/kernel_patches/50_add_susfs_in_*.patch)
-          if [ "${#patches[@]}" -ne 1 ]; then
-            echo "::error::Harus tepat 1 file 50_add_susfs_in_*.patch, ketemu ${#patches[@]}"
-            ls -la /tmp/susfs/kernel_patches
-            exit 1
-          fi
-          if ! patch -p1 --no-backup-if-mismatch < "${patches[0]}"; then
-            echo "::error::Patch SUSFS ditolak sebagian. File .rej:"
+          for f in fs/susfs.c include/linux/susfs.h include/linux/susfs_def.h; do
+            test -f "$f" || { echo "::error::$f tidak ada (patch SUSFS sisi kernel belum di-commit)"; exit 1; }
+          done
+          grep -q "susfs" fs/Makefile || { echo "::error::fs/Makefile belum memuat susfs"; exit 1; }
+          if find . -name '*.rej' -not -path './out/*' | grep -q .; then
+            echo "::error::Ada file .rej di source:"
             find . -name '*.rej' -not -path './out/*'
             exit 1
           fi
-
-      # Hook manual harus sudah ada di source (jalankan scripts/ksu_manual_hooks.py sekali, lalu commit).
-      - name: Cek hook manual KSU ada di source
-        if: ${{ inputs.with_ksu }}
-        working-directory: kernel/sony/sm6375
-        run: |
-          missing=0
-          check() {
-            if ! grep -q "$2" "$1"; then
-              echo "::error::Hook '$2' belum ada di $1 (jalankan scripts/ksu_manual_hooks.py)"
-              missing=1
-            fi
-          }
-          check fs/exec.c ksu_handle_execveat
-          check fs/open.c ksu_handle_faccessat
-          check fs/stat.c ksu_handle_stat
-          check kernel/reboot.c ksu_handle_sys_reboot
-          test -f include/linux/ksu_manual_hooks.h || { echo "::error::include/linux/ksu_manual_hooks.h tidak ada"; missing=1; }
-          [ "$missing" -eq 0 ] || exit 1
+          KSU_DIR="$(dirname "$(readlink -f drivers/kernelsu)")"
+          P="$PWD/ci/patches/70_ksu_safety-resukisu-5.4.patch"
+          test -s "$P" || { echo "::error::$P tidak ada"; exit 1; }
+          (cd "$KSU_DIR" && patch -p1 --no-backup-if-mismatch < "$P")
+          echo "SUSFS: patch 70_ KSU diterapkan di $KSU_DIR" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Download official PDX225 boot image
         run: |
@@ -209,6 +181,7 @@ jobs:
         shell: bash
         env:
           WITH_KSU: ${{ inputs.with_ksu }}
+          WITH_SUSFS: ${{ inputs.with_susfs }}
         run: |
           set -euxo pipefail
           export ARCH=arm64
@@ -219,27 +192,39 @@ jobs:
             out/.config \
             arch/arm64/configs/diffconfig/common.config \
             arch/arm64/configs/diffconfig/pdx225.config
-          # KPROBES/KPROBE_EVENTS tidak lagi dipaksa: SUSFS di kernel non-GKI
-          # memakai hook manual, bukan kprobes.
+          # KPROBES/KPROBE_EVENTS tidak dipaksa (defconfig sudah punya KPROBES sendiri).
           scripts/config --file out/.config \
             --enable MODULES \
             --enable LEDS_CLASS
+          # Mode hook: KernelSU-Next legacy memakai KPROBES (sama seperti build lama yang boot normal).
+          # SUSFS inline hook (ReSukiSU/SukiSU) tidak bisa dicampur dengan mode hook lain.
           if [ "$WITH_KSU" = "true" ]; then
             scripts/config --file out/.config \
               --enable KSU \
-              --enable KSU_SUSFS \
-              --enable KSU_MANUAL_HOOK \
-              --enable KSU_MANUAL_HOOK_AUTO_INPUT_HOOK \
-              --enable KSU_MANUAL_HOOK_AUTO_SETUID_HOOK \
-              --enable KSU_MANUAL_HOOK_AUTO_INITRC_HOOK \
+              --enable KPROBES \
+              --enable KPROBE_EVENTS \
+              --enable KSU_KPROBES_HOOK \
               --enable KALLSYMS \
               --enable KALLSYMS_ALL
+            if [ "$WITH_SUSFS" = "true" ]; then
+              for o in KSU_SUSFS KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT KSU_SUSFS_SUS_KSTAT \
+                       KSU_SUSFS_SUS_KSTAT_REDIRECT KSU_SUSFS_SUS_MAP KSU_SUSFS_SPOOF_UNAME \
+                       KSU_SUSFS_ENABLE_LOG KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
+                       KSU_SUSFS_OPEN_REDIRECT KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
+                       KSU_SUSFS_UNICODE_FILTER KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT \
+                       KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT; do
+                scripts/config --file out/.config --enable "$o"
+              done
+            fi
           fi
           make O=out olddefconfig
 
           opts="MODULES LEDS_CLASS ARCH_SONY_MURRAY"
           if [ "$WITH_KSU" = "true" ]; then
-            opts="$opts KSU KSU_SUSFS KSU_MANUAL_HOOK KALLSYMS KALLSYMS_ALL"
+            opts="$opts KSU KALLSYMS KALLSYMS_ALL"
+          fi
+          if [ "$WITH_KSU" = "true" ] && [ "$WITH_SUSFS" = "true" ]; then
+            opts="$opts KSU_SUSFS"
           fi
           fail=0
           for option in $opts; do
@@ -283,6 +268,6 @@ jobs:
       - name: Upload flashable boot image
         uses: actions/upload-artifact@v4
         with:
-          name: PDX225-boot-${{ inputs.with_ksu && 'sukisu-susfs' || 'baseline' }}
+          name: PDX225-boot-${{ inputs.with_ksu && (inputs.with_susfs && 'ksu-susfs' || 'ksu') || 'baseline' }}
           path: output/
           if-no-files-found: error
