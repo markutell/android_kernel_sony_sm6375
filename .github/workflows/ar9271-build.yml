@@ -61,6 +61,7 @@ jobs:
             --module ATH9K_HW \
             --module ATH9K_COMMON \
             --module ATH9K_HTC \
+            --disable MAC80211_LEDS \
             --disable LOCALVERSION_AUTO
 
           make O=out ARCH=arm64 LLVM=1 olddefconfig
