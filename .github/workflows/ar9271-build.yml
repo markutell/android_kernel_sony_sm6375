@@ -14,14 +14,14 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: LineageOS/android_kernel_sony_sm6375
-          ref: baf026d45926c3453eeb78410c97b1b5cb32c25e
+          ref: 905241e16daa4317ed7024e2eaf5d2cbda1ae71c
           path: kernel
 
       - name: Install dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            bc bison build-essential curl flex git \
+            bc bison build-essential curl flex git kmod \
             libelf-dev libssl-dev lld llvm \
             python3 rsync unzip zip
 
@@ -108,14 +108,45 @@ jobs:
           echo "===== MODULE SYMVERS ====="
           test -s out/Module.symvers
 
+      - name: Validate module ABI
+        working-directory: kernel
+        run: |
+          set -e
+
+          EXPECTED="5.4.302-qgki-g905241e16daa SMP preempt mod_unload modversions aarch64"
+          mkdir -p dist
+
+          for module in ath ath9k_hw ath9k_common ath9k_htc; do
+            FILE=$(find out -name "$module.ko" -print -quit)
+            test -n "$FILE"
+
+            ACTUAL=$(modinfo -F vermagic "$FILE")
+            echo "===== $module ====="
+            echo "vermagic: $ACTUAL"
+            echo "depends: $(modinfo -F depends "$FILE")"
+
+            test "$ACTUAL" = "$EXPECTED"
+          done
+
+          EXPECTED_CRC="0x32aa09e1"
+          ACTUAL_CRC=$(awk '$2 == "module_layout" {print $1}' out/Module.symvers)
+
+          echo "Expected kernel CRC: $EXPECTED_CRC"
+          echo "Build CRC:           $ACTUAL_CRC"
+
+          test -n "$ACTUAL_CRC"
+          test "$ACTUAL_CRC" = "$EXPECTED_CRC"
+
+          echo "$ACTUAL_CRC module_layout" > dist/module_layout_crc.txt
+
       - name: Package Magisk module
         working-directory: kernel
         run: |
           set -e
 
           mkdir -p dist/ar9271/system/vendor/firmware/ath9k_htc
-          mkdir -p dist/ar9271/modules
 
+          mkdir -p dist/ar9271/modules
           for module in \
             drivers/net/wireless/ath/ath.ko \
             drivers/net/wireless/ath/ath9k/ath9k_hw.ko \
@@ -129,6 +160,9 @@ jobs:
           curl -fL \
             "https://raw.githubusercontent.com/reMarkable/linux-firmware/master/ath9k_htc/htc_9271-1.4.0.fw" \
             -o dist/ar9271/system/vendor/firmware/ath9k_htc/htc_9271-1.4.0.fw
+
+          cp dist/ar9271/system/vendor/firmware/ath9k_htc/htc_9271-1.4.0.fw \
+             dist/ar9271/system/vendor/firmware/ath9k_htc/htc_9271.fw
 
           cat > dist/ar9271/module.prop <<'EOF'
           id=ar9271_xperia
@@ -145,25 +179,97 @@ jobs:
           MODDIR=${0%/*}
           LOG=/data/local/tmp/ar9271-load.log
 
-          sleep 10
-          echo "===== AR9271 MODULE LOAD =====" > "$LOG"
+          mkdir -p /data/local/tmp
+          exec >> "$LOG" 2>&1
+
+          echo "===== AR9271 LOAD $(date) ====="
+          sleep 15
+
+          FW="$MODDIR/system/vendor/firmware/ath9k_htc"
+          [ -s "$FW/htc_9271-1.4.0.fw" ] || echo "WARNING: firmware missing"
 
           for module in ath ath9k_hw ath9k_common ath9k_htc; do
-              echo "Loading $module..." >> "$LOG"
-              insmod "$MODDIR/modules/$module.ko" >> "$LOG" 2>&1
-              echo "Exit: $?" >> "$LOG"
+              if [ -d "/sys/module/$module" ]; then
+                  echo "$module already loaded"
+                  continue
+              fi
+
+              echo "Loading $module"
+              insmod "$MODDIR/modules/$module.ko"
+              echo "Exit code: $?"
           done
 
-          echo "===== USB DEVICE =====" >> "$LOG"
-          cat /sys/bus/usb/devices/2-1/idVendor >> "$LOG" 2>&1
-          cat /sys/bus/usb/devices/2-1/idProduct >> "$LOG" 2>&1
+          echo "===== AR9271 USB SCAN ====="
+          for dev in /sys/bus/usb/devices/*; do
+              [ -f "$dev/idVendor" ] || continue
+              vid=$(cat "$dev/idVendor")
+              pid=$(cat "$dev/idProduct")
+              if [ "$vid:$pid" = "0cf3:9271" ]; then
+                  echo "AR9271 detected at $(basename "$dev")"
+              fi
+          done
+
+          echo "===== ATH9K STATUS ====="
+          ls -l /sys/bus/usb/drivers/ath9k_htc/ 2>&1
+          dmesg | grep -iE 'ath9k|firmware|0cf3|9271' | tail -60
+          nohup "$MODDIR/watcher.sh" >/dev/null 2>&1 &
           EOF
 
-          chmod 0755 dist/ar9271/service.sh
+
+          cat > dist/ar9271/customize.sh <<'EOF'
+          ui_print "*******************************"
+          ui_print "   AR9271 Xperia 10 IV"
+          ui_print "*******************************"
+
+          for module in ath ath9k_hw ath9k_common ath9k_htc; do
+              [ -s "$MODPATH/modules/$module.ko" ] || abort "Missing $module.ko"
+          done
+
+          [ -s "$MODPATH/system/vendor/firmware/ath9k_htc/htc_9271-1.4.0.fw" ] || abort "Missing AR9271 firmware"
+
+          set_perm_recursive "$MODPATH" 0 0 0755 0644
+          set_perm "$MODPATH/service.sh" 0 0 0755
+          set_perm "$MODPATH/customize.sh" 0 0 0755
+          set_perm "$MODPATH/watcher.sh" 0 0 0755
+
+          ui_print "All modules and firmware verified."
+          EOF
+
+          chmod 0755 dist/ar9271/service.sh dist/ar9271/customize.sh
+
+          cat > dist/ar9271/watcher.sh <<'EOF'
+          #!/system/bin/sh
+          LOG=/data/local/tmp/ar9271-watch.log
+          LAST=""
+          mkdir -p /data/local/tmp
+
+          while true; do
+              FOUND=""
+              for dev in /sys/bus/usb/devices/*; do
+                  [ -f "$dev/idVendor" ] || continue
+                  VID=$(cat "$dev/idVendor" 2>/dev/null)
+                  PID=$(cat "$dev/idProduct" 2>/dev/null)
+                  if [ "$VID:$PID" = "0cf3:9271" ]; then
+                      FOUND=$(basename "$dev")
+                      break
+                  fi
+              done
+
+              if [ "$FOUND" != "$LAST" ]; then
+                  echo "$(date) AR9271: ${FOUND:-disconnected}" >> "$LOG"
+                  if [ -n "$FOUND" ]; then
+                      readlink -f "/sys/bus/usb/devices/$FOUND:1.0/driver" >> "$LOG" 2>&1
+                  fi
+                  LAST="$FOUND"
+              fi
+              sleep 3
+          done
+          EOF
+          chmod 0755 dist/ar9271/watcher.sh
 
           cat > dist/BUILD_INFO.txt <<EOF
           Source: LineageOS/android_kernel_sony_sm6375
-          Commit: baf026d45926c3453eeb78410c97b1b5cb32c25e
+          Commit: 905241e16daa4317ed7024e2eaf5d2cbda1ae71c
           Compiler: Android Clang r596125
           Target kernel release: 5.4.302-qgki-g905241e16daa
           Driver: ath9k_htc
@@ -174,8 +280,13 @@ jobs:
           cp out/Module.symvers dist/Module.symvers
 
           cd dist
-          zip -r AR9271-Xperia10IV-Magisk.zip ar9271
-          zip -r AR9271-Build-Diagnostics.zip BUILD_INFO.txt BUILD_INFO.config Module.symvers
+          rm -f AR9271-Xperia10IV-Magisk.zip AR9271-Build-Diagnostics.zip
+
+          cd ar9271
+          zip -r ../AR9271-Xperia10IV-Magisk.zip .
+          cd ..
+
+          zip -r AR9271-Build-Diagnostics.zip BUILD_INFO.txt BUILD_INFO.config Module.symvers module_layout_crc.txt
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
