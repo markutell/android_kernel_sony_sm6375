@@ -51,6 +51,7 @@ jobs:
           scripts/config --file out/.config \
             --enable MODULES \
             --enable WLAN \
+          --enable WLAN_VENDOR_ATH \
             --enable USB_SUPPORT \
             --enable USB \
             --enable MAC80211 \
