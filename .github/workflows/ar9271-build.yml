@@ -66,6 +66,16 @@ jobs:
 
           make O=out ARCH=arm64 LLVM=1 olddefconfig
 
+          scripts/config --file out/.config --disable MAC80211_LEDS
+          make O=out ARCH=arm64 LLVM=1 olddefconfig
+
+          echo "===== VERIFY MAC80211 LED CONFIG ====="
+          if grep -q '^CONFIG_MAC80211_LEDS=y' out/.config; then
+            echo "ERROR: MAC80211_LEDS is still enabled!"
+            exit 1
+          fi
+          grep '^# CONFIG_MAC80211_LEDS is not set$' out/.config
+
           echo "===== WLAN / ATH9K CONFIG ====="
           grep -E "^(CONFIG_WLAN|CONFIG_USB|CONFIG_MAC80211|CONFIG_CFG80211|CONFIG_ATH_COMMON|CONFIG_ATH9K_HW|CONFIG_ATH9K_COMMON|CONFIG_ATH9K_HTC)=" out/.config || true
 
