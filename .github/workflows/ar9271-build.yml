@@ -51,6 +51,7 @@ jobs:
           scripts/config --file out/.config \
             --enable MODULES \
             --enable WLAN \
+            --enable USB_SUPPORT \
             --enable USB \
             --enable MAC80211 \
             --enable CFG80211 \
@@ -68,6 +69,9 @@ jobs:
 
           echo "===== ATH9K KCONFIG DEPENDENCIES ====="
           grep -n -A15 -B3 "config ATH9K_HTC" drivers/net/wireless/ath/ath9k/Kconfig
+
+          echo "===== USB CONFIG ====="
+          grep -E "^(CONFIG_USB|CONFIG_USB_SUPPORT|CONFIG_MAC80211|CONFIG_ATH)" out/.config || true
 
           echo "===== ATH9K CONFIG ====="
           grep -E '^CONFIG_(ATH_COMMON|ATH9K_HW|ATH9K_COMMON|ATH9K_HTC|CFG80211|MAC80211|MODVERSIONS)=' out/.config
