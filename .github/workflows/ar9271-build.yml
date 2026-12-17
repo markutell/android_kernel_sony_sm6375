@@ -49,12 +49,25 @@ jobs:
             arch/arm64/configs/diffconfig/pdx225.config
 
           scripts/config --file out/.config \
-            --enable MODULES \
+            --enable MODULES \\
+            --enable WLAN \\
+            --enable USB \\
+            --enable MAC80211 \\
+            --enable CFG80211 \\
             --enable MODVERSIONS \
-            --module ATH9K_HTC \
+            --module ATH_COMMON \\
+            --module ATH9K_HW \\
+            --module ATH9K_COMMON \\
+            --module ATH9K_HTC \\
             --disable LOCALVERSION_AUTO
 
           make O=out ARCH=arm64 LLVM=1 olddefconfig
+
+          echo "===== WLAN / ATH9K CONFIG ====="
+          grep -E "^(CONFIG_WLAN|CONFIG_USB|CONFIG_MAC80211|CONFIG_CFG80211|CONFIG_ATH_COMMON|CONFIG_ATH9K_HW|CONFIG_ATH9K_COMMON|CONFIG_ATH9K_HTC)=" out/.config || true
+
+          echo "===== ATH9K KCONFIG DEPENDENCIES ====="
+          grep -n -A15 -B3 "config ATH9K_HTC" drivers/net/wireless/ath/ath9k/Kconfig
 
           echo "===== ATH9K CONFIG ====="
           grep -E '^CONFIG_(ATH_COMMON|ATH9K_HW|ATH9K_COMMON|ATH9K_HTC|CFG80211|MAC80211|MODVERSIONS)=' out/.config
