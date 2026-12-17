@@ -69,6 +69,9 @@ jobs:
           scripts/config --file out/.config --disable MAC80211_LEDS
           make O=out ARCH=arm64 LLVM=1 olddefconfig
 
+          echo "===== FIND MAC80211_LEDS SELECT/IMPLY ====="
+          grep -R -n -E 'select MAC80211_LEDS|imply MAC80211_LEDS' drivers net 2>/dev/null || true
+
           echo "===== VERIFY MAC80211 LED CONFIG ====="
           if grep -q '^CONFIG_MAC80211_LEDS=y' out/.config; then
             echo "ERROR: MAC80211_LEDS is still enabled!"
