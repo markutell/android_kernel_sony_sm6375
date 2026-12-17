@@ -49,16 +49,16 @@ jobs:
             arch/arm64/configs/diffconfig/pdx225.config
 
           scripts/config --file out/.config \
-            --enable MODULES \\
-            --enable WLAN \\
-            --enable USB \\
-            --enable MAC80211 \\
-            --enable CFG80211 \\
+            --enable MODULES \
+            --enable WLAN \
+            --enable USB \
+            --enable MAC80211 \
+            --enable CFG80211 \
             --enable MODVERSIONS \
-            --module ATH_COMMON \\
-            --module ATH9K_HW \\
-            --module ATH9K_COMMON \\
-            --module ATH9K_HTC \\
+            --module ATH_COMMON \
+            --module ATH9K_HW \
+            --module ATH9K_COMMON \
+            --module ATH9K_HTC \
             --disable LOCALVERSION_AUTO
 
           make O=out ARCH=arm64 LLVM=1 olddefconfig
