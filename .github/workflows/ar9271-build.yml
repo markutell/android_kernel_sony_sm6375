@@ -43,30 +43,30 @@ jobs:
 
           echo "===== PATCH ATH9K_HTC KCONFIG ====="
           python3 - <<'PYK'
-import re
-from pathlib import Path
-
-p = Path("drivers/net/wireless/ath/ath9k/Kconfig")
-s = p.read_text()
-pattern = r'(^config ATH9K_HTC\n)(.*?)(?=^config |\Z)'
-m = re.search(pattern, s, re.M | re.S)
-if not m:
-    raise SystemExit("ERROR: ATH9K_HTC Kconfig block not found")
-
-block = m.group(0)
-if re.search(r'^\s*select MAC80211_LEDS', block, re.M):
-    block = re.sub(
-        r'^(\s*)select MAC80211_LEDS',
-        r'\1imply MAC80211_LEDS',
-        block,
-        flags=re.M
-    )
-elif not re.search(r'^\s*imply MAC80211_LEDS', block, re.M):
-    raise SystemExit("ERROR: MAC80211_LEDS rule not found")
-
-p.write_text(s[:m.start()] + block + s[m.end():])
-print("ATH9K_HTC: select -> imply OK")
-PYK
+            import re
+            from pathlib import Path
+            
+            p = Path("drivers/net/wireless/ath/ath9k/Kconfig")
+            s = p.read_text()
+            pattern = r'(^config ATH9K_HTC\n)(.*?)(?=^config |\Z)'
+            m = re.search(pattern, s, re.M | re.S)
+            if not m:
+                raise SystemExit("ERROR: ATH9K_HTC Kconfig block not found")
+            
+            block = m.group(0)
+            if re.search(r'^\s*select MAC80211_LEDS', block, re.M):
+                block = re.sub(
+                    r'^(\s*)select MAC80211_LEDS',
+                    r'\1imply MAC80211_LEDS',
+                    block,
+                    flags=re.M
+                )
+            elif not re.search(r'^\s*imply MAC80211_LEDS', block, re.M):
+                raise SystemExit("ERROR: MAC80211_LEDS rule not found")
+            
+            p.write_text(s[:m.start()] + block + s[m.end():])
+            print("ATH9K_HTC: select -> imply OK")
+            PYK
 
           make O=out ARCH=arm64 LLVM=1 vendor/holi-qgki_defconfig
 
@@ -78,7 +78,7 @@ PYK
           scripts/config --file out/.config \
             --enable MODULES \
             --enable WLAN \
-          --enable WLAN_VENDOR_ATH \
+            --enable WLAN_VENDOR_ATH \
             --enable USB_SUPPORT \
             --enable USB \
             --enable MAC80211 \
