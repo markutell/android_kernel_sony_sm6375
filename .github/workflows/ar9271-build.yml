@@ -1,0 +1,160 @@
+name: AR9271 - Xperia 10 IV
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout official LineageOS kernel
+        uses: actions/checkout@v4
+        with:
+          repository: LineageOS/android_kernel_sony_sm6375
+          ref: baf026d45926c3453eeb78410c97b1b5cb32c25e
+          path: kernel
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            bc bison build-essential curl flex git \
+            libelf-dev libssl-dev lld llvm \
+            python3 rsync unzip zip
+
+      - name: Install matching Android Clang
+        run: |
+          mkdir -p "$RUNNER_TEMP/clang"
+          curl -fL \
+            "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/mirror-goog-main-prebuilts/clang-r596125.tar.gz" \
+            | tar -xz -C "$RUNNER_TEMP/clang"
+
+          echo "$RUNNER_TEMP/clang/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/clang/bin/clang" --version
+
+      - name: Configure kernel
+        working-directory: kernel
+        run: |
+          export ARCH=arm64
+          export LLVM=1
+
+          make O=out ARCH=arm64 LLVM=1 vendor/holi-qgki_defconfig
+
+          scripts/kconfig/merge_config.sh -m -O out \
+            out/.config \
+            arch/arm64/configs/diffconfig/common.config \
+            arch/arm64/configs/diffconfig/pdx225.config
+
+          scripts/config --file out/.config \
+            --enable MODULES \
+            --enable MODVERSIONS \
+            --module ATH9K_HTC \
+            --disable LOCALVERSION_AUTO
+
+          make O=out ARCH=arm64 LLVM=1 olddefconfig
+
+          echo "===== ATH9K CONFIG ====="
+          grep -E '^CONFIG_(ATH_COMMON|ATH9K_HW|ATH9K_COMMON|ATH9K_HTC|CFG80211|MAC80211|MODVERSIONS)=' out/.config
+
+          grep -q '^CONFIG_ATH9K_HTC=m$' out/.config
+          grep -q '^CONFIG_ATH_COMMON=m$' out/.config
+          grep -q '^CONFIG_ATH9K_HW=m$' out/.config
+          grep -q '^CONFIG_ATH9K_COMMON=m$' out/.config
+
+      - name: Build kernel and modules
+        working-directory: kernel
+        run: |
+          make -j"$(nproc)" \
+            O=out \
+            ARCH=arm64 \
+            LLVM=1 \
+            LOCALVERSION=-g905241e16daa \
+            Image modules
+
+          echo "===== KERNEL RELEASE ====="
+          make O=out ARCH=arm64 LLVM=1 \
+            LOCALVERSION=-g905241e16daa kernelrelease
+
+          echo "===== MODULE SYMVERS ====="
+          test -s out/Module.symvers
+
+      - name: Package Magisk module
+        working-directory: kernel
+        run: |
+          set -e
+
+          mkdir -p dist/ar9271/system/vendor/firmware/ath9k_htc
+          mkdir -p dist/ar9271/modules
+
+          for module in \
+            drivers/net/wireless/ath/ath.ko \
+            drivers/net/wireless/ath/ath9k/ath9k_hw.ko \
+            drivers/net/wireless/ath/ath9k/ath9k_common.ko \
+            drivers/net/wireless/ath/ath9k/ath9k_htc.ko
+          do
+            test -f "out/$module"
+            cp "out/$module" dist/ar9271/modules/
+          done
+
+          curl -fL \
+            "https://raw.githubusercontent.com/reMarkable/linux-firmware/master/ath9k_htc/htc_9271-1.4.0.fw" \
+            -o dist/ar9271/system/vendor/firmware/ath9k_htc/htc_9271-1.4.0.fw
+
+          cat > dist/ar9271/module.prop <<'EOF'
+          id=ar9271_xperia
+          name=AR9271 USB WiFi Driver
+          version=1.0
+          versionCode=1
+          author=ChatGPT
+          description=ath9k_htc driver for Sony Xperia 10 IV
+          EOF
+
+          cat > dist/ar9271/service.sh <<'EOF'
+          #!/system/bin/sh
+
+          MODDIR=${0%/*}
+          LOG=/data/local/tmp/ar9271-load.log
+
+          sleep 10
+          echo "===== AR9271 MODULE LOAD =====" > "$LOG"
+
+          for module in ath ath9k_hw ath9k_common ath9k_htc; do
+              echo "Loading $module..." >> "$LOG"
+              insmod "$MODDIR/modules/$module.ko" >> "$LOG" 2>&1
+              echo "Exit: $?" >> "$LOG"
+          done
+
+          echo "===== USB DEVICE =====" >> "$LOG"
+          cat /sys/bus/usb/devices/2-1/idVendor >> "$LOG" 2>&1
+          cat /sys/bus/usb/devices/2-1/idProduct >> "$LOG" 2>&1
+          EOF
+
+          chmod 0755 dist/ar9271/service.sh
+
+          cat > dist/BUILD_INFO.txt <<EOF
+          Source: LineageOS/android_kernel_sony_sm6375
+          Commit: baf026d45926c3453eeb78410c97b1b5cb32c25e
+          Compiler: Android Clang r596125
+          Target kernel release: 5.4.302-qgki-g905241e16daa
+          Driver: ath9k_htc
+          USB ID: 0cf3:9271
+          EOF
+
+          cp out/.config dist/BUILD_INFO.config
+          cp out/Module.symvers dist/Module.symvers
+
+          cd dist
+          zip -r AR9271-Xperia10IV-Magisk.zip ar9271
+          zip -r AR9271-Build-Diagnostics.zip BUILD_INFO.txt BUILD_INFO.config Module.symvers
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: AR9271-Xperia10IV
+          path: |
+            kernel/dist/AR9271-Xperia10IV-Magisk.zip
+            kernel/dist/AR9271-Build-Diagnostics.zip
+          retention-days: 14
