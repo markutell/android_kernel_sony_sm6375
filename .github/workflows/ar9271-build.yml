@@ -67,6 +67,15 @@ jobs:
           echo "===== WLAN / ATH9K CONFIG ====="
           grep -E "^(CONFIG_WLAN|CONFIG_USB|CONFIG_MAC80211|CONFIG_CFG80211|CONFIG_ATH_COMMON|CONFIG_ATH9K_HW|CONFIG_ATH9K_COMMON|CONFIG_ATH9K_HTC)=" out/.config || true
 
+          echo "===== WLAN / ATH PARENT CONFIG ====="
+          grep -E '^(CONFIG_WLAN=|CONFIG_WLAN_VENDOR_ATH=|CONFIG_ATH_COMMON=|CONFIG_ATH9K|CONFIG_USB=|CONFIG_MAC80211=|# CONFIG_WLAN|# CONFIG_WLAN_VENDOR_ATH)' out/.config || true
+
+          echo "===== ATH PARENT KCONFIG ====="
+          sed -n '1,180p' drivers/net/wireless/ath/Kconfig
+
+          echo "===== ATH9K KCONFIG ====="
+          sed -n '1,100p' drivers/net/wireless/ath/ath9k/Kconfig
+
           echo "===== ATH9K KCONFIG DEPENDENCIES ====="
           grep -n -A15 -B3 "config ATH9K_HTC" drivers/net/wireless/ath/ath9k/Kconfig
 
