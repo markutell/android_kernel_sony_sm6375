@@ -31,9 +31,10 @@ jobs:
         run: |
           mkdir -p "$HOME/toolchain"
           cd "$HOME/toolchain"
-          wget -q \
+          curl -fL --retry 3 \
             https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r596125.tar.gz \
-            -O clang.tar.gz
+            -o clang.tar.gz
+          tar -tzf clang.tar.gz >/dev/null
           tar -xzf clang.tar.gz
           echo "$HOME/toolchain/bin" >> "$GITHUB_PATH"
           clang --version
