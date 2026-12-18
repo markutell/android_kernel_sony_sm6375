@@ -145,7 +145,10 @@ jobs:
           set +e
           cd "$GITHUB_WORKSPACE"
           echo "WORKDIR=$(pwd)"
-          test -f Makefile || exit 10
+          echo "===== ROOT CONTENTS ====="
+          ls -la
+          echo "===== MAKEFILES ====="
+          find "$GITHUB_WORKSPACE" -maxdepth 4 -name Makefile -type f | head -30
 
           export ARCH=arm64
           export SUBARCH=arm64
