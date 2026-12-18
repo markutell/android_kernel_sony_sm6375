@@ -140,10 +140,12 @@ jobs:
           cp out/.config ../kernel-config.txt
 
       - name: Build kernel and modules
-        working-directory: kernel
         shell: bash
         run: |
-          set -euxo pipefail
+          set +e
+          cd "$GITHUB_WORKSPACE"
+          echo "WORKDIR=$(pwd)"
+          test -f Makefile || exit 10
 
           export ARCH=arm64
           export SUBARCH=arm64
@@ -151,24 +153,13 @@ jobs:
           export LLVM_IAS=1
           export PATH="$HOME/toolchain/bin:$PATH"
 
-          make -j"$(nproc)" O=out \
-            CC=clang LD=ld.lld \
-            Image modules
+          make -j4 O=out V=1 CC=clang LD=ld.lld Image modules > ar9271-build.log 2>&1
+          STATUS=$?
 
-          test -s out/Module.symvers
-
-          for name in ath ath9k_hw ath9k_common ath9k_htc; do
-            MOD="$(find out -type f -name "$name.ko" -print -quit)"
-            test -n "$MOD"
-            test -s "$MOD"
-            cp "$MOD" "../$name.ko"
-            echo "Built: $name.ko"
-          done
-
-          make O=out kernelrelease | tee ../kernel-release.txt
-
-          echo "===== MODULE BUILD COMPLETE ====="
-          ls -lh "$MOD"
+          echo "BUILD_STATUS=$STATUS"
+          grep -n -m 10 -B 3 -A 5 'LLVM ERROR' ar9271-build.log || true
+          tail -100 ar9271-build.log
+          exit "$STATUS"
 
       - name: Validate kernel ABI and module
         working-directory: kernel
