@@ -86,6 +86,7 @@ jobs:
           test -f arch/arm64/configs/diffconfig/common.config
 
           # Match Sony/LineageOS target configuration.
+          mkdir -p out
           scripts/kconfig/merge_config.sh -m -O out \
             arch/arm64/configs/vendor/holi-qgki_defconfig \
             arch/arm64/configs/diffconfig/common.config
