@@ -143,7 +143,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          cd "$GITHUB_WORKSPACE"
+          cd "$GITHUB_WORKSPACE/kernel"
           echo "WORKDIR=$(pwd)"
           echo "===== ROOT CONTENTS ====="
           ls -la
