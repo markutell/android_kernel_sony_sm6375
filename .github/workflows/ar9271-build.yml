@@ -91,21 +91,6 @@ jobs:
             arch/arm64/configs/vendor/holi-qgki_defconfig \
             arch/arm64/configs/diffconfig/common.config
 
-          # Avoid the unavailable mac80211 LED exports on this kernel.
-          python3 - <<'PY'
-          from pathlib import Path
-
-          p = Path("drivers/net/wireless/ath/ath9k/Kconfig")
-          s = p.read_text()
-
-          if "select MAC80211_LEDS" not in s:
-              raise SystemExit("Expected ATH9K_HTC LED select not found")
-
-          s = s.replace("select MAC80211_LEDS", "imply MAC80211_LEDS")
-          p.write_text(s)
-          print("ATH9K LED dependency changed to imply")
-          PY
-
           scripts/config --file out/.config \
             -e MODULES \
             -e MODVERSIONS \
@@ -120,14 +105,16 @@ jobs:
             -e ATH9K_COMMON \
             -e ATH_COMMON \
             -e FW_LOADER \
-            -d MODULE_SIG_FORCE \
-            -d MAC80211_LEDS
+            -e NEW_LEDS \
+            -e LEDS_CLASS \
+            -e MAC80211_LEDS \
+            -d MODULE_SIG_FORCE
 
           scripts/config --file out/.config \
             --set-val ATH y \
-            --set-val ATH9K_HW y \
-            --set-val ATH9K_COMMON y \
-            --set-val ATH_COMMON y \
+            --set-val ATH9K_HW m \
+            --set-val ATH9K_COMMON m \
+            --set-val ATH_COMMON m \
             --set-val ATH9K_HTC m
 
           make O=out olddefconfig
@@ -140,17 +127,13 @@ jobs:
           grep -q '^CONFIG_CFG80211=y$' out/.config
           grep -q '^CONFIG_MAC80211=y$' out/.config
           grep -q '^CONFIG_ATH9K_HTC=m$' out/.config
-          grep -q '^CONFIG_ATH9K_HW=y$' out/.config
-          grep -q '^CONFIG_ATH9K_COMMON=y$' out/.config
-          grep -q '^CONFIG_ATH_COMMON=y$' out/.config
+          grep -q '^CONFIG_ATH9K_HW=m$' out/.config
+          grep -q '^CONFIG_ATH9K_COMMON=m$' out/.config
+          grep -q '^CONFIG_ATH_COMMON=m$' out/.config
+          grep -q '^CONFIG_MAC80211_LEDS=y$' out/.config
 
           if grep -q '^CONFIG_MODULE_SIG_FORCE=y$' out/.config; then
             echo "ERROR: MODULE_SIG_FORCE enabled"
-            exit 1
-          fi
-
-          if grep -q '^CONFIG_MAC80211_LEDS=y$' out/.config; then
-            echo "ERROR: MAC80211_LEDS enabled"
             exit 1
           fi
 
@@ -174,11 +157,13 @@ jobs:
 
           test -s out/Module.symvers
 
-          MOD="$(find out -type f -name ath9k_htc.ko -print -quit)"
-          test -n "$MOD"
-          test -s "$MOD"
-
-          cp "$MOD" ../ath9k_htc.ko
+          for name in ath ath9k_hw ath9k_common ath9k_htc; do
+            MOD="$(find out -type f -name "$name.ko" -print -quit)"
+            test -n "$MOD"
+            test -s "$MOD"
+            cp "$MOD" "../$name.ko"
+            echo "Built: $name.ko"
+          done
 
           make O=out kernelrelease | tee ../kernel-release.txt
 
@@ -202,28 +187,28 @@ jobs:
             exit 1
           fi
 
-          MOD="../ath9k_htc.ko"
-          VER="$(modinfo -F vermagic "$MOD")"
+          : > ../module-depends.txt
+          : > ../module-info.txt
 
-          echo "===== VERMAGIC ====="
-          echo "$VER"
+          for name in ath ath9k_hw ath9k_common ath9k_htc; do
+            MOD="../$name.ko"
+            VER="$(modinfo -F vermagic "$MOD")"
 
-          case "$VER" in
-            5.4.302-qgki-g905241e16daa*) ;;
-            *)
-              echo "ERROR: vermagic does not match device kernel"
-              exit 1
-              ;;
-          esac
+            echo "===== $name VERMAGIC ====="
+            echo "$VER"
 
-          echo "===== MODULE DEPENDENCIES ====="
-          modinfo -F depends "$MOD" | tee ../module-depends.txt
+            case "$VER" in
+              5.4.302-qgki-g905241e16daa*) ;;
+              *)
+                echo "ERROR: vermagic mismatch: $name"
+                exit 1
+                ;;
+            esac
 
-          echo "===== MODULE METADATA ====="
-          modinfo "$MOD" | tee ../module-info.txt
-
-          echo "===== MODULE SIZE ====="
-          ls -lh "$MOD"
+            echo "$name: $(modinfo -F depends "$MOD")" >> ../module-depends.txt
+            modinfo "$MOD" >> ../module-info.txt
+            ls -lh "$MOD"
+          done
 
           # The Kbuild modpost stage must have completed without unresolved
           # symbol errors. Save the final symbol table for inspection.
@@ -237,7 +222,9 @@ jobs:
           MODDIR="package"
           mkdir -p "$MODDIR"
 
-          cp ath9k_htc.ko "$MODDIR/ath9k_htc.ko"
+          for name in ath ath9k_hw ath9k_common ath9k_htc; do
+            cp "$name.ko" "$MODDIR/$name.ko"
+          done
 
           cat > "$MODDIR/module.prop" <<'EOF'
           id=xperia10iv_ar9271
@@ -250,17 +237,12 @@ jobs:
 
           cat > "$MODDIR/service.sh" <<'EOF'
           #!/system/bin/sh
-
           MODDIR="${0%/*}"
           LOG="/data/adb/ar9271-load.log"
           DISABLE="/data/adb/usbwifi-disable"
-          MODULE="$MODDIR/ath9k_htc.ko"
 
-          log() {
-            echo "[$(date)] $*" >> "$LOG"
-          }
+          log() { echo "[$(date)] $*" >> "$LOG"; }
 
-          # Wait until Android has completed boot.
           n=0
           while [ "$n" -lt 120 ]; do
             [ "$(getprop sys.boot_completed)" = "1" ] && break
@@ -270,40 +252,43 @@ jobs:
 
           [ -e "$DISABLE" ] && exit 0
 
-          # Firmware is supplied by the Sony vendor partition.
-          if [ ! -s /vendor/firmware/ath9k_htc/htc_9271.fw ] &&
-             [ ! -s /vendor/firmware/ath9k_htc/htc_9271-1.4.0.fw ]; then
-            log "WARNING: AR9271 firmware not found in vendor partition"
-          fi
+          for name in ath ath9k_hw ath9k_common ath9k_htc; do
+            if grep -q "^${name} " /proc/modules; then
+              log "$name already loaded"
+              continue
+            fi
 
-          if grep -q '^ath9k_htc ' /proc/modules; then
-            log "ath9k_htc already loaded"
-            exit 0
-          fi
+            if [ -f "$MODDIR/$name.ko" ]; then
+              log "Loading $name"
+              insmod "$MODDIR/$name.ko" >> "$LOG" 2>&1 || {
+                log "ERROR loading $name"
+                exit 1
+              }
+            fi
+          done
 
-          log "Loading ath9k_htc"
-          if insmod "$MODULE" >> "$LOG" 2>&1; then
-            log "ath9k_htc loaded successfully"
-          else
-            log "ERROR: ath9k_htc load failed"
-          fi
+          log "Driver loading sequence completed"
           EOF
 
           cat > "$MODDIR/action.sh" <<'EOF'
           #!/system/bin/sh
-
-          MODULE_DIR="${0%/*}"
+          MODDIR="${0%/*}"
           DISABLE="/data/adb/usbwifi-disable"
-          MODULE="$MODULE_DIR/ath9k_htc.ko"
 
           if [ -e "$DISABLE" ]; then
             rm -f "$DISABLE"
-            insmod "$MODULE"
-            echo "AR9271 module enabled"
+            for name in ath ath9k_hw ath9k_common ath9k_htc; do
+              grep -q "^${name} " /proc/modules && continue
+              [ -f "$MODDIR/$name.ko" ] && insmod "$MODDIR/$name.ko" || exit 1
+            done
+            echo "AR9271 enabled"
           else
             touch "$DISABLE"
             rmmod ath9k_htc 2>/dev/null
-            echo "AR9271 module disabled"
+            rmmod ath9k_common 2>/dev/null
+            rmmod ath9k_hw 2>/dev/null
+            rmmod ath 2>/dev/null
+            echo "AR9271 disabled"
           fi
           EOF
 
@@ -320,7 +305,13 @@ jobs:
           ath9k_htc
 
           cfg80211 and mac80211 remain built into the Sony kernel.
-          Only ath9k_htc is installed as an external module.
+          External modules:
+          ath.ko
+          ath9k_hw.ko
+          ath9k_common.ko
+          ath9k_htc.ko
+
+          cfg80211 and mac80211 remain built into the Sony kernel.
 
           Firmware is expected from:
           /vendor/firmware/ath9k_htc/
