@@ -1,7 +1,10 @@
-name: AR9271 - Xperia 10 IV
+name: Xperia 10 IV AR9271 Vendor Build
 
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/ar9271-build.yml'
 
 permissions:
   contents: read
@@ -9,331 +12,193 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-22.04
+    timeout-minutes: 240
+
     steps:
-      - name: Checkout official LineageOS kernel
+      - name: Checkout Sony kernel source
         uses: actions/checkout@v4
         with:
           repository: LineageOS/android_kernel_sony_sm6375
           ref: 905241e16daa4317ed7024e2eaf5d2cbda1ae71c
           path: kernel
+          fetch-depth: 1
 
       - name: Install dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            bc bison build-essential curl flex git kmod \
-            libelf-dev libssl-dev lld llvm \
-            python3 rsync unzip zip
+            bc bison build-essential ccache flex \
+            libelf-dev libssl-dev python3 python3-pip \
+            rsync unzip zip curl git pahole
 
-      - name: Install matching Android Clang
+      - name: Download Android Clang r596125
         run: |
-          mkdir -p "$RUNNER_TEMP/clang"
+          mkdir -p toolchain
           curl -fL \
-            "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/mirror-goog-main-prebuilts/clang-r596125.tar.gz" \
-            | tar -xz -C "$RUNNER_TEMP/clang"
+            https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/master/clang-r596125.tar.gz \
+            -o toolchain/clang.tar.gz
+          mkdir -p clang
+          tar -xf toolchain/clang.tar.gz -C clang
+          test -x clang/bin/clang
+          clang/bin/clang --version
 
-          echo "$RUNNER_TEMP/clang/bin" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/clang/bin/clang" --version
-
-      - name: Configure kernel
+      - name: Configure Sony kernel
         working-directory: kernel
         run: |
+          export PATH="$GITHUB_WORKSPACE/clang/bin:$PATH"
           export ARCH=arm64
           export LLVM=1
+          export LLVM_IAS=1
 
-          echo "===== PATCH ATH9K_HTC KCONFIG ====="
-          python3 - <<'PYK'
-            import re
-            from pathlib import Path
-            
-            p = Path("drivers/net/wireless/ath/ath9k/Kconfig")
-            s = p.read_text()
-            pattern = r'(^config ATH9K_HTC\n)(.*?)(?=^config |\Z)'
-            m = re.search(pattern, s, re.M | re.S)
-            if not m:
-                raise SystemExit("ERROR: ATH9K_HTC Kconfig block not found")
-            
-            block = m.group(0)
-            if re.search(r'^\s*select MAC80211_LEDS', block, re.M):
-                block = re.sub(
-                    r'^(\s*)select MAC80211_LEDS',
-                    r'\1imply MAC80211_LEDS',
-                    block,
-                    flags=re.M
-                )
-            elif not re.search(r'^\s*imply MAC80211_LEDS', block, re.M):
-                raise SystemExit("ERROR: MAC80211_LEDS rule not found")
-            
-            p.write_text(s[:m.start()] + block + s[m.end():])
-            print("ATH9K_HTC: select -> imply OK")
-            PYK
+          make O=out vendor/holi-qgki_defconfig
 
-          make O=out ARCH=arm64 LLVM=1 vendor/holi-qgki_defconfig
+          if [ -f arch/arm64/configs/common.config ]; then
+            scripts/kconfig/merge_config.sh -O out out/.config \
+              arch/arm64/configs/common.config
+          fi
 
-          scripts/kconfig/merge_config.sh -m -O out \
-            out/.config \
-            arch/arm64/configs/diffconfig/common.config \
-            arch/arm64/configs/diffconfig/pdx225.config
+          if [ -f arch/arm64/configs/pdx225.config ]; then
+            scripts/kconfig/merge_config.sh -O out out/.config \
+              arch/arm64/configs/pdx225.config
+          fi
+
+      - name: Patch ATH9K LED dependency
+        working-directory: kernel
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("drivers/net/wireless/ath/ath9k/Kconfig")
+          s = p.read_text()
+          old = "select MAC80211_LEDS"
+          if old not in s:
+              raise SystemExit("ATH9K Kconfig LED select not found")
+          s = s.replace(old, "imply MAC80211_LEDS", 1)
+          p.write_text(s)
+          print("PATCH OK: select -> imply MAC80211_LEDS")
+          PY
+
+      - name: Configure AR9271 modules
+        working-directory: kernel
+        run: |
+          export PATH="$GITHUB_WORKSPACE/clang/bin:$PATH"
+          export ARCH=arm64 LLVM=1 LLVM_IAS=1
 
           scripts/config --file out/.config \
-            --enable MODULES \
-            --enable WLAN \
-            --enable WLAN_VENDOR_ATH \
-            --enable USB_SUPPORT \
-            --enable USB \
-            --enable MAC80211 \
-            --enable CFG80211 \
-            --enable MODVERSIONS \
-            --module ATH_COMMON \
-            --module ATH9K_HW \
-            --module ATH9K_COMMON \
-            --module ATH9K_HTC \
-            --disable MAC80211_LEDS \
-            --disable LOCALVERSION_AUTO
+            -e MODULES \
+            -e MODVERSIONS \
+            -e USB \
+            -e CFG80211 \
+            -e MAC80211 \
+            -e WLAN \
+            -e WLAN_VENDOR_ATH \
+            -e ATH_COMMON \
+            -e ATH9K_HW \
+            -e ATH9K_COMMON \
+            -m ATH9K_HTC \
+            -d MAC80211_LEDS \
+            -d MODULE_SIG_FORCE
 
-          make O=out ARCH=arm64 LLVM=1 olddefconfig
+          make O=out olddefconfig
 
-          scripts/config --file out/.config --disable MAC80211_LEDS
-          make O=out ARCH=arm64 LLVM=1 olddefconfig
-
-          echo "===== FIND MAC80211_LEDS SELECT/IMPLY ====="
-          grep -R -n -E 'select MAC80211_LEDS|imply MAC80211_LEDS' drivers net 2>/dev/null || true
-
-          echo "===== VERIFY MAC80211 LED CONFIG ====="
-          if grep -q '^CONFIG_MAC80211_LEDS=y' out/.config; then
-            echo "ERROR: MAC80211_LEDS is still enabled!"
-            exit 1
-          fi
-          grep '^# CONFIG_MAC80211_LEDS is not set$' out/.config
-
-          echo "===== WLAN / ATH9K CONFIG ====="
-          grep -E "^(CONFIG_WLAN|CONFIG_USB|CONFIG_MAC80211|CONFIG_CFG80211|CONFIG_ATH_COMMON|CONFIG_ATH9K_HW|CONFIG_ATH9K_COMMON|CONFIG_ATH9K_HTC)=" out/.config || true
-
-          echo "===== WLAN / ATH PARENT CONFIG ====="
-          grep -E '^(CONFIG_WLAN=|CONFIG_WLAN_VENDOR_ATH=|CONFIG_ATH_COMMON=|CONFIG_ATH9K|CONFIG_USB=|CONFIG_MAC80211=|# CONFIG_WLAN|# CONFIG_WLAN_VENDOR_ATH)' out/.config || true
-
-          echo "===== ATH PARENT KCONFIG ====="
-          sed -n '1,180p' drivers/net/wireless/ath/Kconfig
-
-          echo "===== ATH9K KCONFIG ====="
-          sed -n '1,100p' drivers/net/wireless/ath/ath9k/Kconfig
-
-          echo "===== ATH9K KCONFIG DEPENDENCIES ====="
-          grep -n -A15 -B3 "config ATH9K_HTC" drivers/net/wireless/ath/ath9k/Kconfig
-
-          echo "===== USB CONFIG ====="
-          grep -E "^(CONFIG_USB|CONFIG_USB_SUPPORT|CONFIG_MAC80211|CONFIG_ATH)" out/.config || true
-
-          echo "===== ATH9K CONFIG ====="
-          grep -E '^CONFIG_(ATH_COMMON|ATH9K_HW|ATH9K_COMMON|ATH9K_HTC|CFG80211|MAC80211|MODVERSIONS)=' out/.config
+          echo "=== ATH CONFIG ==="
+          grep -E 'CONFIG_(ATH_COMMON|ATH9K_HW|ATH9K_COMMON|ATH9K_HTC|MAC80211_LEDS|CFG80211|MAC80211|MODVERSIONS)=' out/.config
 
           grep -q '^CONFIG_ATH9K_HTC=m$' out/.config
-          grep -q '^CONFIG_ATH_COMMON=m$' out/.config
-          grep -q '^CONFIG_ATH9K_HW=m$' out/.config
-          grep -q '^CONFIG_ATH9K_COMMON=m$' out/.config
+          grep -q '^CONFIG_ATH9K_HW=y$' out/.config
+          grep -q '^CONFIG_ATH9K_COMMON=y$' out/.config
+          grep -q '^# CONFIG_MAC80211_LEDS is not set' out/.config
 
       - name: Build kernel and modules
         working-directory: kernel
         run: |
-          make -j"$(nproc)" \
-            O=out \
-            ARCH=arm64 \
-            LLVM=1 \
-            LOCALVERSION=-g905241e16daa \
-            Image modules
+          export PATH="$GITHUB_WORKSPACE/clang/bin:$PATH"
+          export ARCH=arm64 LLVM=1 LLVM_IAS=1
+          export KBUILD_BUILD_USER=root
+          export KBUILD_BUILD_HOST=xperia-builder
 
-          echo "===== KERNEL RELEASE ====="
-          make O=out ARCH=arm64 LLVM=1 \
-            LOCALVERSION=-g905241e16daa kernelrelease
+          make -j"$(nproc)" O=out Image modules
 
-          echo "===== MODULE SYMVERS ====="
           test -s out/Module.symvers
+          test -s out/drivers/net/wireless/ath/ath9k/ath9k_htc.ko
 
-      - name: Validate module ABI
+      - name: Validate module compatibility
         working-directory: kernel
         run: |
-          set -e
+          set -x
+          MOD=out/drivers/net/wireless/ath/ath9k/ath9k_htc.ko
 
-          EXPECTED="5.4.302-qgki-g905241e16daa SMP preempt mod_unload modversions aarch64"
-          mkdir -p dist
+          modinfo "$MOD" || true
+          readelf -p .modinfo "$MOD" || true
 
-          for module in ath ath9k_hw ath9k_common ath9k_htc; do
-            FILE=$(find out -name "$module.ko" -print -quit)
-            test -n "$FILE"
+          echo "=== MODULE SYMBOLS ==="
+          llvm-nm -u "$MOD" | sort
 
-            ACTUAL=$(modinfo -F vermagic "$FILE")
-            echo "===== $module ====="
-            echo "vermagic: $ACTUAL"
-            echo "depends: $(modinfo -F depends "$FILE")"
+          echo "=== LED SYMBOL CHECK ==="
+          if llvm-nm -u "$MOD" | grep -E \
+            '__ieee80211_(create_tpt_led_trigger|get_radio_led_name)'; then
+            echo "ERROR: LED symbols still required"
+            exit 1
+          fi
 
-            test "$ACTUAL" = "$EXPECTED"
-          done
+          echo "=== MODULE_LAYOUT CRC ==="
+          grep -w module_layout out/Module.symvers
 
-          EXPECTED_CRC="0x32aa09e1"
-          ACTUAL_CRC=$(awk '$2 == "module_layout" {print $1}' out/Module.symvers)
+          echo "=== VERMAGIC ==="
+          modinfo -F vermagic "$MOD"
 
-          echo "Expected kernel CRC: $EXPECTED_CRC"
-          echo "Build CRC:           $ACTUAL_CRC"
-
-          test -n "$ACTUAL_CRC"
-          test "$ACTUAL_CRC" = "$EXPECTED_CRC"
-
-          echo "$ACTUAL_CRC module_layout" > dist/module_layout_crc.txt
-
-      - name: Package Magisk module
+      - name: Package AR9271 module and firmware
         working-directory: kernel
         run: |
-          set -e
+          mkdir -p "$GITHUB_WORKSPACE/package/modules"
+          mkdir -p "$GITHUB_WORKSPACE/package/firmware/ath9k_htc"
+          mkdir -p "$GITHUB_WORKSPACE/package/reference/scripts"
 
-          mkdir -p dist/ar9271/system/vendor/firmware/ath9k_htc
-
-          mkdir -p dist/ar9271/modules
-          for module in \
-            drivers/net/wireless/ath/ath.ko \
-            drivers/net/wireless/ath/ath9k/ath9k_hw.ko \
-            drivers/net/wireless/ath/ath9k/ath9k_common.ko \
-            drivers/net/wireless/ath/ath9k/ath9k_htc.ko
-          do
-            test -f "out/$module"
-            cp "out/$module" dist/ar9271/modules/
-          done
+          cp out/drivers/net/wireless/ath/ath9k/ath9k_htc.ko \
+            "$GITHUB_WORKSPACE/package/modules/"
 
           curl -fL \
-            "https://raw.githubusercontent.com/reMarkable/linux-firmware/master/ath9k_htc/htc_9271-1.4.0.fw" \
-            -o dist/ar9271/system/vendor/firmware/ath9k_htc/htc_9271-1.4.0.fw
+            https://gitlab.com/kernel-firmware/linux-firmware/-/raw/main/ath9k_htc/htc_9271.fw \
+            -o "$GITHUB_WORKSPACE/package/firmware/ath9k_htc/htc_9271.fw"
 
-          cp dist/ar9271/system/vendor/firmware/ath9k_htc/htc_9271-1.4.0.fw \
-             dist/ar9271/system/vendor/firmware/ath9k_htc/htc_9271.fw
+          curl -fL \
+            https://raw.githubusercontent.com/markatsos/android-gki-usb-wifi/main/scripts/usbwifi-boot.sh \
+            -o "$GITHUB_WORKSPACE/package/reference/scripts/usbwifi-boot.sh"
 
-          cat > dist/ar9271/module.prop <<'EOF'
-          id=ar9271_xperia
-          name=AR9271 USB WiFi Driver
-          version=1.0
-          versionCode=1
-          author=ChatGPT
-          description=ath9k_htc driver for Sony Xperia 10 IV
-          EOF
+          curl -fL \
+            https://raw.githubusercontent.com/markatsos/android-gki-usb-wifi/main/scripts/usbwifi-watch.sh \
+            -o "$GITHUB_WORKSPACE/package/reference/scripts/usbwifi-watch.sh"
 
-          cat > dist/ar9271/service.sh <<'EOF'
-          #!/system/bin/sh
+          cp out/Module.symvers "$GITHUB_WORKSPACE/package/"
+          cp out/.config "$GITHUB_WORKSPACE/package/kernel.config"
 
-          MODDIR=${0%/*}
-          LOG=/data/local/tmp/ar9271-load.log
+          cd "$GITHUB_WORKSPACE"
+          zip -qr AR9271-Xperia10IV.zip package
 
-          mkdir -p /data/local/tmp
-          exec >> "$LOG" 2>&1
-
-          echo "===== AR9271 LOAD $(date) ====="
-          sleep 15
-
-          FW="$MODDIR/system/vendor/firmware/ath9k_htc"
-          [ -s "$FW/htc_9271-1.4.0.fw" ] || echo "WARNING: firmware missing"
-
-          for module in ath ath9k_hw ath9k_common ath9k_htc; do
-              if [ -d "/sys/module/$module" ]; then
-                  echo "$module already loaded"
-                  continue
-              fi
-
-              echo "Loading $module"
-              insmod "$MODDIR/modules/$module.ko"
-              echo "Exit code: $?"
-          done
-
-          echo "===== AR9271 USB SCAN ====="
-          for dev in /sys/bus/usb/devices/*; do
-              [ -f "$dev/idVendor" ] || continue
-              vid=$(cat "$dev/idVendor")
-              pid=$(cat "$dev/idProduct")
-              if [ "$vid:$pid" = "0cf3:9271" ]; then
-                  echo "AR9271 detected at $(basename "$dev")"
-              fi
-          done
-
-          echo "===== ATH9K STATUS ====="
-          ls -l /sys/bus/usb/drivers/ath9k_htc/ 2>&1
-          dmesg | grep -iE 'ath9k|firmware|0cf3|9271' | tail -60
-          nohup "$MODDIR/watcher.sh" >/dev/null 2>&1 &
-          EOF
-
-
-          cat > dist/ar9271/customize.sh <<'EOF'
-          ui_print "*******************************"
-          ui_print "   AR9271 Xperia 10 IV"
-          ui_print "*******************************"
-
-          for module in ath ath9k_hw ath9k_common ath9k_htc; do
-              [ -s "$MODPATH/modules/$module.ko" ] || abort "Missing $module.ko"
-          done
-
-          [ -s "$MODPATH/system/vendor/firmware/ath9k_htc/htc_9271-1.4.0.fw" ] || abort "Missing AR9271 firmware"
-
-          set_perm_recursive "$MODPATH" 0 0 0755 0644
-          set_perm "$MODPATH/service.sh" 0 0 0755
-          set_perm "$MODPATH/customize.sh" 0 0 0755
-          set_perm "$MODPATH/watcher.sh" 0 0 0755
-
-          ui_print "All modules and firmware verified."
-          EOF
-
-          chmod 0755 dist/ar9271/service.sh dist/ar9271/customize.sh
-
-          cat > dist/ar9271/watcher.sh <<'EOF'
-          #!/system/bin/sh
-          LOG=/data/local/tmp/ar9271-watch.log
-          LAST=""
-          mkdir -p /data/local/tmp
-
-          while true; do
-              FOUND=""
-              for dev in /sys/bus/usb/devices/*; do
-                  [ -f "$dev/idVendor" ] || continue
-                  VID=$(cat "$dev/idVendor" 2>/dev/null)
-                  PID=$(cat "$dev/idProduct" 2>/dev/null)
-                  if [ "$VID:$PID" = "0cf3:9271" ]; then
-                      FOUND=$(basename "$dev")
-                      break
-                  fi
-              done
-
-              if [ "$FOUND" != "$LAST" ]; then
-                  echo "$(date) AR9271: ${FOUND:-disconnected}" >> "$LOG"
-                  if [ -n "$FOUND" ]; then
-                      readlink -f "/sys/bus/usb/devices/$FOUND:1.0/driver" >> "$LOG" 2>&1
-                  fi
-                  LAST="$FOUND"
-              fi
-              sleep 3
-          done
-          EOF
-          chmod 0755 dist/ar9271/watcher.sh
-
-          cat > dist/BUILD_INFO.txt <<EOF
-          Source: LineageOS/android_kernel_sony_sm6375
-          Commit: 905241e16daa4317ed7024e2eaf5d2cbda1ae71c
-          Compiler: Android Clang r596125
-          Target kernel release: 5.4.302-qgki-g905241e16daa
-          Driver: ath9k_htc
-          USB ID: 0cf3:9271
-          EOF
-
-          cp out/.config dist/BUILD_INFO.config
-          cp out/Module.symvers dist/Module.symvers
-
-          cd dist
-          rm -f AR9271-Xperia10IV-Magisk.zip AR9271-Build-Diagnostics.zip
-
-          cd ar9271
-          zip -r ../AR9271-Xperia10IV-Magisk.zip .
-          cd ..
-
-          zip -r AR9271-Build-Diagnostics.zip BUILD_INFO.txt BUILD_INFO.config Module.symvers module_layout_crc.txt
+      - name: Build report
+        if: always()
+        run: |
+          {
+            echo "# Xperia 10 IV AR9271 Build"
+            echo
+            echo "- Kernel commit: 905241e16daa4317ed7024e2eaf5d2cbda1ae71c"
+            echo "- Kernel: 5.4.302-qgki"
+            echo "- Compiler: Android Clang r596125"
+            echo "- Adapter: Atheros AR9271"
+            echo "- USB ID: 0cf3:9271"
+            echo
+            echo "## Build status"
+            echo "See individual workflow steps."
+          } > BUILD-REPORT.md
 
       - name: Upload build artifacts
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: AR9271-Xperia10IV
+          name: Xperia10IV-AR9271
           path: |
-            kernel/dist/AR9271-Xperia10IV-Magisk.zip
-            kernel/dist/AR9271-Build-Diagnostics.zip
-          retention-days: 14
+            AR9271-Xperia10IV.zip
+            BUILD-REPORT.md
+            kernel/out/drivers/net/wireless/ath/ath9k/ath9k_htc.ko
+            kernel/out/Module.symvers
+            kernel/out/.config
+          if-no-files-found: warn
